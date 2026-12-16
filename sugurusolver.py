@@ -472,26 +472,63 @@ def updategridparams(i: int):
             validdigs[celli] = validdigs[celli].replace(c, "")
 
 
+# All digits a cell could hold, going by the size of its region
+def getfulldigs(cell: int):
+    return "123456789"[:len(getgroupcells(getcellgroup(cell)))]
+
 # A contradiction is a cell with no valid digits,
 # or a region digit with no cell left where it can go
-def hascontradiction():
+# Returns the eliminations (cell, digit) that prove it, or None if there is no contradiction
+def getcontradiction():
     global grid
     global validdigs
     global remgroupdigs
 
     for i in range(gridsize[2]):
         if grid[i] == "0" and validdigs[i] == "":
-            return True
+            return {(i, dig) for dig in getfulldigs(i)}
 
     for region_cells, remaining in zip(groupcells, remgroupdigs):
         for dig in remaining:
             if findpossibledigincells(region_cells, dig) == -1:
-                return True
+                return {(cell, dig) for cell in region_cells}
 
-    return False
+    return None
+
+# Whether a digit is already ruled out of a cell just by the digits placed in the grid,
+# meaning the cell is set, or the same digit is placed in its region or next to it
+def isruledoutbygrid(cell: int, dig: str):
+    global grid
+
+    if grid[cell] != "0":
+        return True
+
+    if any(grid[other] == dig for other in getgroupcells(getcellgroup(cell))):
+        return True
+
+    return any(grid[other] == dig for other in getcellneighbors(cell))
+
+# When changes leave a cell with a single digit and place it, that also relies on
+# the digits already eliminated from the cell before the changes
+# Returns those eliminations (cell, digit)
+def getplacementpremises(changes):
+    global grid
+    global validdigs
+
+    facts = set()
+    for (cell, candidates) in changes:
+        if grid[cell] != "0":
+            continue
+
+        remaining = "".join(dig for dig in validdigs[cell] if dig in candidates)
+        if len(remaining) == 1:
+            facts |= {(cell, dig) for dig in getfulldigs(cell) if dig not in validdigs[cell]}
+
+    return facts
 
 # Applies changes from a rule to a grid that may be contradictory
-# Returns False if a change turns out to be impossible
+# Returns (True, set()) or, if a change turns out to be impossible,
+# (False, the eliminations (cell, digit) that prove it)
 def applysimchanges(changes):
     global grid
     global validdigs
@@ -499,12 +536,12 @@ def applysimchanges(changes):
     for (cell, candidates) in changes:
         if grid[cell] != "0":
             if len(candidates) == 1 and candidates != grid[cell]:
-                return False
+                return (False, set())
             continue
 
         remaining = "".join(dig for dig in validdigs[cell] if dig in candidates)
         if remaining == "":
-            return False
+            return (False, {(cell, dig) for dig in getfulldigs(cell)})
 
         if len(remaining) == 1:
             grid[cell] = remaining
@@ -512,35 +549,48 @@ def applysimchanges(changes):
         else:
             validdigs[cell] = remaining
 
-    return True
+    return (True, set())
 
 # Assumes dig is in cell and applies up to maxsearchdepth rules
-# Returns the list of rule strings leading to a contradiction, or None if there is none
+# Returns (rule strings, eliminations that were already true before the assumption
+# and that the contradiction relies on) or None if no contradiction is found
 # Modifies the grid, so the caller has to restore it
-def findcontradiction(cell: int, dig: str, subrules: str):
+def findcontradiction(cell: int, dig: str, subrules: str, basedigs: list):
     global grid
+
+    def external(facts):
+        return {(c, d) for (c, d) in facts if d not in basedigs[c]}
 
     grid[cell] = dig
     updategridparams(cell)
 
     steps = []
-    if hascontradiction():
-        return steps
+    premises = set()
+
+    facts = getcontradiction()
+    if facts is not None:
+        return (steps, external(facts))
 
     for _ in range(maxsearchdepth):
-        (success, step, changes) = applyrules(subrules)
+        (success, step, changes, stepfacts) = applyrules(subrules)
         if not success:
             return None
 
         steps.append(step)
+        premises |= stepfacts | getplacementpremises(changes)
 
-        if not applysimchanges(changes) or hascontradiction():
-            return steps
+        (ok, facts) = applysimchanges(changes)
+        if not ok:
+            return (steps, external(premises | facts))
+
+        facts = getcontradiction()
+        if facts is not None:
+            return (steps, external(premises | facts))
 
     return None
 
-# Proof by contradiction: if assuming a cell has a digit leads to a cell with
-# no valid digits using the other rules, the cell can't have that digit
+# Proof by contradiction: if assuming a cell has a digit leads to a contradiction
+# using the other rules, the cell can't have that digit
 # Cells with the fewest valid digits are tried first
 def applysearch(rules: str):
     global grid
@@ -558,23 +608,25 @@ def applysearch(rules: str):
 
     for cell in cells:
         for dig in saveddigs[cell]:
-            steps = findcontradiction(cell, dig, subrules)
+            found = findcontradiction(cell, dig, subrules, saveddigs)
 
             grid[:] = savedgrid
             validdigs[:] = saveddigs
             remgroupdigs[:] = savedrem
 
-            if steps is None:
+            if found is None:
                 continue
+
+            (steps, premises) = found
 
             stepstr = f"s({cell},{dig}"
             for step in steps:
                 stepstr += "," + step[0] + "," + step[2:-1]
             stepstr += ")"
 
-            return (True, stepstr, [(cell, saveddigs[cell].replace(dig, ""))])
+            return (True, stepstr, [(cell, saveddigs[cell].replace(dig, ""))], premises)
 
-    return (False, "", [])
+    return (False, "", [], set())
 
 
 def applyrules(rules: str = "*"):
@@ -586,7 +638,8 @@ def applyrules(rules: str = "*"):
     if rules == "*" or "o" in rules:
         for i in range(gridsize[2]):
             if grid[i] == "0" and len(validdigs[i]) == 1:
-                return (True, f"o({i},{validdigs[i]})", [(i, validdigs[i])])
+                premises = {(i, dig) for dig in getfulldigs(i) if dig != validdigs[i]}
+                return (True, f"o({i},{validdigs[i]})", [(i, validdigs[i])], premises)
 
     # Only possible place for a digit in its region
     if rules == "*" or "r" in rules:
@@ -596,7 +649,8 @@ def applyrules(rules: str = "*"):
                             if grid[cell] == "0" and dig in validdigs[cell]]
                 if len(possible) == 1:
                     cell = possible[0]
-                    return (True, f"r({cell},{dig})", [(cell, dig)])
+                    premises = {(other, dig) for other in region_cells if other != cell}
+                    return (True, f"r({cell},{dig})", [(cell, dig)], premises)
 
 
     # Candidate cells sharing a digit block that digit from their common neighbors
@@ -624,7 +678,8 @@ def applyrules(rules: str = "*"):
 
                 if changes:
                     cellstr = ",".join(str(cell) for cell in possible)
-                    return (True, f"b({dig},{cellstr})", changes)
+                    premises = {(other, dig) for other in region_cells if other not in possible}
+                    return (True, f"b({dig},{cellstr})", changes, premises)
 
     # Naked subsets: n cells in a region have only the same n possible digits
     if rules == "*" or "n" in rules:
@@ -658,7 +713,9 @@ def applyrules(rules: str = "*"):
 
                     if changes:
                         cellstr = ",".join(str(cell) for cell in matching)
-                        return (True, f"n({cellstr})", changes)
+                        premises = {(cell, dig) for cell in matching for dig in getfulldigs(cell)
+                                    if dig not in subsetstr}
+                        return (True, f"n({cellstr})", changes, premises)
 
     # Hidden subsets: n digits occur only in n cells of a region
     if rules == "*" or "p" in rules:
@@ -692,13 +749,15 @@ def applyrules(rules: str = "*"):
 
                     if changes:
                         cellstr = ",".join(str(cell) for cell in sorted(matching))
-                        return (True, f"p({cellstr})", changes)
+                        premises = {(cell, dig) for cell in region_cells if cell not in matching
+                                    for dig in subsetstr}
+                        return (True, f"p({cellstr})", changes, premises)
 
     # Assume a digit and look for a contradiction, only when nothing else works
     if rules == "*" or "s" in rules:
         return applysearch(rules)
 
-    return (False, "", [])
+    return (False, "", [], set())
 
 
 def solvegrid(output: bool = False, outputargs = ["", False, False, False, False, "*", ""]):
@@ -711,15 +770,29 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
     steps = []
     resetgridparams()
 
+    # Steps that only narrowed down valid digits are kept here until a step that
+    # places a digit needs them, so unnecessary steps never end up in the output
+    # Each step is stored as (step string, eliminations (cell, digit) it relies on)
+    allsteps = []
+    pending = []
+    # Ids of the steps that are kept, the final steps are these in the order they were found
+    kept = []
+    # The step that eliminated each (cell, digit), not set for the starting digits
+    eliminatedby = {}
+
     while not gridsolved():
-        (success, dostep, changes) = applyrules(outputargs[5])
+        (success, dostep, changes, premises) = applyrules(outputargs[5])
 
         if not success:
             if outputargs[3]:
                 print("Failed to solve sudoku:", ("\n" if outputargs[4] else " "), getgridstr(start, outputargs[4]), sep="")
             return 1
 
-        steps.append(dostep)
+        beforedigs = validdigs.copy()
+        premises = premises | getplacementpremises(changes)
+
+        # Digits already ruled out by placed digits don't depend on any earlier step
+        premises = {(cell, dig) for (cell, dig) in premises if not isruledoutbygrid(cell, dig)}
 
         for change in changes:
 
@@ -730,6 +803,39 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
 
             else:
                 validdigs[change[0]] = change[1]
+
+        stepid = len(allsteps)
+        allsteps.append((dostep, premises))
+
+        for cell in range(gridsize[2]):
+            for dig in beforedigs[cell]:
+                if dig not in validdigs[cell]:
+                    eliminatedby[(cell, dig)] = stepid
+
+        if not any(len(change[1]) == 1 for change in changes):
+            pending.append(stepid)
+            continue
+
+        # This step placed a digit, so find the pending steps it depends on
+        needed = set()
+        todo = [eliminatedby.get(fact) for fact in premises]
+        while todo:
+            dep = todo.pop()
+            if dep is None or dep not in pending or dep in needed:
+                continue
+
+            needed.add(dep)
+            todo.extend(eliminatedby.get(fact) for fact in allsteps[dep][1])
+
+        for dep in needed:
+            pending.remove(dep)
+
+        kept.extend(needed)
+        kept.append(stepid)
+
+    # Keeping the original order means every step still works when it is replayed
+    # after only the kept steps
+    steps = [allsteps[stepid][0] for stepid in sorted(kept)]
 
     if not verifysolution(grid):
         print("ERROR")
