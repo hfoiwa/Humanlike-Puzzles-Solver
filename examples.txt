@@ -1,0 +1,34 @@
+
+
+
+Sudoku-Easy:
+python3 main.py --allow ourc --filter 'startdigs>=35' --output 'SUDOKU_EASY.txt' --start --steps ./tests/sudokueasyinput.txt
+
+Sudoku-Medium:
+python3 main.py --allow ourcnpl --filter 'startdigs>=30,startdigs<=34' --output 'SUDOKU_MEDIUM.txt' --start --steps ./tests/sudokumediuminput.txt
+
+Sudoku-Hard:
+python3 main.py --allow ourcnplxyz --filter 'startdigs>=25,startdigs<=29' --output 'SUDOKU_HARD.txt' --start --steps ./tests/sudokuhardinput.txt
+
+
+
+
+Suguru-Easy:
+python3 sugurusolver.py --allow or --start --steps --filter 'xsize==6,ysize==6' ./tests/suguruinput.txt > SUGURU_EASY.txt
+
+Suguru-Medium:
+python3 sugurusolver.py --allow orbnp --start --steps --filter 'xsize==8,ysize==8,numb>=1' ./tests/suguruinput.txt > SUGURU_MEDIUM.txt
+
+Suguru-Hard:
+python3 sugurusolver.py --allow orbnps --start --steps --filter 'xsize==10,ysize==10,numb>=1' ./tests/suguruinput.txt > SUGURU_HARD.txt
+
+
+
+Generate Suguru-Easy:
+python3 -u sugurugenerator.py --rows 6 --cols 6 --count 50 >> generated.txt
+
+Generate Suguru-Medium:
+python3 -u sugurugenerator.py --rows 8 --cols 8 --count 50 --digs 18 >> generated.txt
+
+Generate Suguru-Hard:
+python3 -u sugurugenerator.py --rows 10 --cols 10 --count 50 --digs 1 >> generated.txt
