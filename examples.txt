@@ -32,3 +32,27 @@ python3 -u sugurugenerator.py --rows 8 --cols 8 --count 50 --digs 18 >> generate
 
 Generate Suguru-Hard:
 python3 -u sugurugenerator.py --rows 10 --cols 10 --count 50 --digs 1 >> generated.txt
+
+
+
+
+
+Tentsandtrees-Easy:
+python3 -u tentsandtreessolver.py  --allow feo --start --steps --filter 'xsize=6,ysize==6' ./tests/tentsandtreesinput.txt > TENTSANDTREES_EASY.txt
+
+Tentsandtrees-Medium:
+python3 -u tentsandtreessolver.py  --allow feold --start --steps --filter 'xsize=8,ysize==8' ./tests/tentsandtreesinput.txt > TENTSANDTREES_MEDIUM.txt
+
+Tentsandtrees-Hard:
+python3 -u tentsandtreessolver.py  --allow feoldms --start --steps --filter 'xsize=10,ysize==10' ./tests/tentsandtreesinput.txt > TENTSANDTREES_HARD.txt
+
+
+
+Generate Tentsandtrees-Easy:
+python3 -u tentsandtreesgenerator.py --rows 6 --cols 6 --count 50 >> generated.txt
+
+Generate Tentsandtrees-Medium:
+python3 -u tentsandtreesgenerator.py --rows 8 --cols 8 --count 50 >> generated.txt
+
+Generate Tentsandtrees-Hard:
+python3 -u tentsandtreesgenerator.py --rows 10 --cols 10 --count 50 >> generated.txt
