@@ -38,13 +38,13 @@ python3 -u sugurugenerator.py --rows 10 --cols 10 --count 50 --digs 1 >> generat
 
 
 Tentsandtrees-Easy:
-python3 -u tentsandtreessolver.py  --allow feo --start --steps --filter 'xsize=6,ysize==6' ./tests/tentsandtreesinput.txt > TENTSANDTREES_EASY.txt
+python3 -u tentsandtreessolver.py  --allow feo --start --steps --filter 'xsize==6,ysize==6' ./tests/tentsandtreesinput.txt > TENTSANDTREES_EASY.txt
 
 Tentsandtrees-Medium:
-python3 -u tentsandtreessolver.py  --allow feold --start --steps --filter 'xsize=8,ysize==8' ./tests/tentsandtreesinput.txt > TENTSANDTREES_MEDIUM.txt
+python3 -u tentsandtreessolver.py  --allow feold --start --steps --filter 'xsize==8,ysize==8' ./tests/tentsandtreesinput.txt > TENTSANDTREES_MEDIUM.txt
 
 Tentsandtrees-Hard:
-python3 -u tentsandtreessolver.py  --allow feoldms --start --steps --filter 'xsize=10,ysize==10' ./tests/tentsandtreesinput.txt > TENTSANDTREES_HARD.txt
+python3 -u tentsandtreessolver.py  --allow feoldms --start --steps --filter 'xsize==10,ysize==10' ./tests/tentsandtreesinput.txt > TENTSANDTREES_HARD.txt
 
 
 
@@ -56,3 +56,31 @@ python3 -u tentsandtreesgenerator.py --rows 8 --cols 8 --count 50 >> generated.t
 
 Generate Tentsandtrees-Hard:
 python3 -u tentsandtreesgenerator.py --rows 10 --cols 10 --count 50 >> generated.txt
+
+
+
+
+
+
+
+Kdoku-Easy:
+python3 -u kdokusolver.py --allow orc --start --steps --filter 'xsize==4,ysize==4' ./tests/kdokuinput.txt > KDOKU_EASY.txt
+
+Kdoku-Medium:
+python3 -u kdokusolver.py --allow orcmbnp --start --steps --filter 'xsize==6,ysize==6' ./tests/kdokuinput.txt > KDOKU_MEDIUM.txt
+
+Kdoku-Hard:
+python3 -u kdokusolver.py --allow orcmbnps --start --steps --filter 'xsize==8,ysize==8' ./tests/kdokuinput.txt > KDOKU_HARD.txt
+
+
+
+
+
+Generate Kdoku-Easy:
+python3 -u kdokugenerator.py --size 4 --maxregion 3 --allow as --count 50 >> generated.txt
+
+Generate Kdoku-Medium:
+python3 -u kdokugenerator.py --size 6 --maxregion 4 --allow as --count 50 >> generated.txt
+
+Generate Kdoku-Hard:
+python3 -u kdokugenerator.py --size 8 --maxregion 5 --allow as --count 50 >> generated.txt
