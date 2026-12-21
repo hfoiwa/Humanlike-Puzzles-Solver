@@ -27,7 +27,7 @@ maxsubsetsize = 4
 
 # Maximum amount of rules the s-rule may apply after its assumption
 # Shorter chains are always tried first
-maxsearchdepth = 3
+maxsearchdepth = 6
 
 
 def printhelp():
@@ -35,6 +35,7 @@ def printhelp():
     print("A grid is given by one number (board side length), followed by the region")
     print("number (1, 2, ...) of each cell, followed by one clue for each region")
     print("A clue is a target number followed by an operation: + - x / =")
+    print("(* also works for x, and a plain number is the same as the number followed by =)")
     print("Numbers are delimited by spaces, anything after the clues is ignored")
     print("A file consists of lines of grids")
     print("")
@@ -638,26 +639,33 @@ def getcagechanges(group: int, alive: list):
 
     return changes
 
-# The eliminations that changes to a cage rely on, which are the ones killing the dead combinations
-# that have a removed digit
+# The eliminations that each removed digit of a cage's changes relies on, which are the ones
+# killing the dead combinations that have that digit in that cell
 # extrapremises are the eliminations that a requirement given to getdead relies on
+# Returns {(cell, digit): eliminations it relies on}
 def getcagepremises(group: int, changes: list, dead: list, extrapremises = set()):
     global validdigs
     global groupcells
 
     cells = groupcells[group]
-    premises = set()
+    premises = {}
 
     for (cell, candidates) in changes:
         i = cells.index(cell)
-        removed = [dig for dig in validdigs[cell] if dig not in candidates]
 
-        for (tup, killer) in dead:
-            if tup[i] in removed:
-                if killer is not None:
-                    premises.add(killer)
-                else:
-                    premises |= extrapremises
+        for dig in validdigs[cell]:
+            if dig in candidates:
+                continue
+
+            facts = set()
+            for (tup, killer) in dead:
+                if tup[i] == dig:
+                    if killer is not None:
+                        facts.add(killer)
+                    else:
+                        facts |= extrapremises
+
+            premises[(cell, dig)] = facts
 
     return premises
 
@@ -697,10 +705,33 @@ def isruledoutbygrid(cell: int, dig: str):
 
     return any(grid[other] == dig for other in peers[cell])
 
-# When changes leave a cell with a single digit and place it, that also relies on
-# the digits already eliminated from the cell before the changes
-# Returns those eliminations (cell, digit)
-def getplacementpremises(changes):
+# The digits a step eliminates and what each elimination relies on
+# premises is either one set of eliminations for the whole step, or a dictionary
+# with the eliminations each eliminated (cell, digit) relies on
+# Has to be called before the changes are applied
+# Returns {(cell, digit): eliminations it relies on}
+def getelimpremises(changes, premises):
+    global grid
+    global validdigs
+
+    res = {}
+    for (cell, candidates) in changes:
+        if grid[cell] != "0":
+            continue
+
+        for dig in validdigs[cell]:
+            if dig not in candidates:
+                res[(cell, dig)] = premises[(cell, dig)] if isinstance(premises, dict) else premises
+
+    return res
+
+# When changes leave a cell with a single digit and place it, that relies on what ruled out
+# the other digits of the cell: the eliminations the step makes in it, and the digits that were
+# already eliminated. Not for r, which doesn't care about the digits of the cell, as
+# the digit has no other place in its row or column
+# Has to be called before the changes are applied
+# Returns the eliminations (cell, digit) the placements rely on
+def getplacementdemands(step: str, changes, elimpremises):
     global grid
     global validdigs
 
@@ -710,10 +741,43 @@ def getplacementpremises(changes):
             continue
 
         remaining = "".join(dig for dig in validdigs[cell] if dig in candidates)
-        if len(remaining) == 1:
+        if len(remaining) != 1:
+            continue
+
+        for dig in validdigs[cell]:
+            if dig != remaining:
+                facts |= elimpremises.get((cell, dig), set())
+
+        if step[0] != "r":
             facts |= {(cell, dig) for dig in getfulldigs() if dig not in validdigs[cell]}
 
     return facts
+
+# Finds everything the given eliminations rely on
+# provider is the step that eliminated each (cell, digit), and stepprem is for each step
+# what each of its eliminations relies on
+# Returns (the steps needed, eliminations nothing provided)
+def getdependencies(facts, provider: dict, stepprem: dict):
+    needed = set()
+    external = set()
+    seen = set()
+    todo = list(facts)
+
+    while todo:
+        fact = todo.pop()
+        if fact in seen:
+            continue
+        seen.add(fact)
+
+        step = provider.get(fact)
+        if step is None:
+            external.add(fact)
+            continue
+
+        needed.add(step)
+        todo.extend(stepprem[step].get(fact, ()))
+
+    return (needed, external)
 
 # Applies changes from a rule to a grid that may be contradictory
 # Returns (True, set()) or, if a change turns out to be impossible,
@@ -741,40 +805,69 @@ def applysimchanges(changes):
     return (True, set())
 
 # Assumes dig is in cell and applies up to maxdepth rules
+# Only the rules that the contradiction actually relies on are kept
 # Returns (rule strings, eliminations that were already true before the assumption
 # and that the contradiction relies on) or None if no contradiction is found
 # Modifies the grid, so the caller has to restore it
 def findcontradiction(cell: int, dig: str, subrules: str, basedigs: list, maxdepth: int):
     global grid
-
-    def external(facts):
-        return {(c, d) for (c, d) in facts if d not in basedigs[c]}
+    global gridsize
+    global validdigs
 
     grid[cell] = dig
     updategridparams(cell)
 
-    steps = []
-    premises = set()
+    # The step that eliminated each (cell, digit), the assumption is step -1
+    # Eliminations that were already true before it have no step
+    provider = {}
+    stepprem = {-1 : {}}
+    stepstrs = []
+
+    for i in range(gridsize[2]):
+        for d in basedigs[i]:
+            if d not in validdigs[i]:
+                provider[(i, d)] = -1
+
+    def result(facts):
+        (needed, external) = getdependencies(facts, provider, stepprem)
+        needed.discard(-1)
+        return ([stepstrs[step] for step in sorted(needed)], external)
 
     facts = getcontradiction()
     if facts is not None:
-        return (steps, external(facts))
+        return result(facts)
 
-    for _ in range(maxdepth):
-        (success, step, changes, stepfacts) = applyrules(subrules)
+    for stepid in range(maxdepth):
+        (success, step, changes, premises) = applyrules(subrules)
         if not success:
             return None
 
-        steps.append(step)
-        premises |= stepfacts | getplacementpremises(changes)
+        elimpremises = getelimpremises(changes, premises)
+        demands = getplacementdemands(step, changes, elimpremises)
+        beforedigs = validdigs.copy()
 
-        (ok, facts) = applysimchanges(changes)
+        (ok, simfacts) = applysimchanges(changes)
+
+        stepstrs.append(step)
+        stepprem[stepid] = {}
+        for i in range(gridsize[2]):
+            for d in beforedigs[i]:
+                if d not in validdigs[i]:
+                    provider[(i, d)] = stepid
+                    # Digits ruled out by a placed digit rely on what placed it
+                    stepprem[stepid][(i, d)] = elimpremises.get((i, d), demands)
+
         if not ok:
-            return (steps, external(premises | facts))
+            # The change that created the contradiction isn't applied, so it relies on
+            # what the step relies on
+            facts = {fact for fact in simfacts if fact[1] not in validdigs[fact[0]]}
+            for factset in elimpremises.values():
+                facts |= factset
+            return result(facts | demands)
 
         facts = getcontradiction()
         if facts is not None:
-            return (steps, external(premises | facts))
+            return result(facts)
 
     return None
 
@@ -999,6 +1092,220 @@ def applyrules(rules: str = "*"):
 
     return (False, "", [], set())
 
+# Finds the row or column that contains all of the cells, or -1
+def getsharedline(cells: list):
+    global lines
+
+    for line in range(len(lines)):
+        if all(cell in lines[line] for cell in cells):
+            return line
+
+    return -1
+
+# Narrows down the digits of cells like a rule would, placing a cell with a single digit left
+# Returns False if a cell is left with no digits
+def applyreplaychanges(changes):
+    global grid
+    global validdigs
+
+    for (cell, candidates) in changes:
+        if grid[cell] != "0":
+            continue
+
+        remaining = "".join(dig for dig in validdigs[cell] if dig in candidates)
+        if remaining == "":
+            return False
+
+        if len(remaining) == 1:
+            grid[cell] = remaining
+            updategridparams(cell)
+        else:
+            validdigs[cell] = remaining
+
+    return True
+
+# Does what a step from the output says to the current grid, finding the deductions
+# for itself. This is what a person following the steps does
+# Returns False if the step doesn't work in this situation, "contradiction" if
+# it leads to a contradiction, and True otherwise
+def applystep(step: str):
+    global grid
+    global validdigs
+    global groupcells
+    global cellgroups
+    global lines
+
+    rule = step[0]
+    args = step[2:-1].split(",")
+
+    if rule == "o":
+        cell = int(args[0])
+        if grid[cell] != "0" or validdigs[cell] != args[1]:
+            return False
+
+        grid[cell] = args[1]
+        updategridparams(cell)
+        return True
+
+    if rule == "r":
+        cell = int(args[0])
+        for line in (getcellrow(cell), gridsize[0] + getcellcol(cell)):
+            if args[1] not in getlineremdigs(line):
+                continue
+
+            possible = [other for other in lines[line]
+                        if grid[other] == "0" and args[1] in validdigs[other]]
+            if possible == [cell]:
+                grid[cell] = args[1]
+                updategridparams(cell)
+                return True
+
+        return False
+
+    if rule == "c":
+        group = cellgroups[int(args[0])]
+        alive = getalive(group)
+        if not alive:
+            return "contradiction"
+
+        return True if applyreplaychanges(getcagechanges(group, alive)) else "contradiction"
+
+    if rule == "m":
+        dig = args[0]
+        cells = [int(arg) for arg in args[1:]]
+        line = getsharedline(cells)
+        if line == -1:
+            return False
+
+        possible = [cell for cell in lines[line] if grid[cell] == "0" and dig in validdigs[cell]]
+        if not possible or not set(possible) <= set(cells):
+            return False
+
+        group = cellgroups[cells[0]]
+        positions = [i for i in range(len(groupcells[group])) if groupcells[group][i] in possible]
+        alive = [tup for tup in getalive(group) if any(tup[i] == dig for i in positions)]
+        if not alive:
+            return "contradiction"
+
+        return True if applyreplaychanges(getcagechanges(group, alive)) else "contradiction"
+
+    if rule == "b":
+        dig = args[0]
+        cells = [int(arg) for arg in args[1:]]
+        line = getsharedline(cells)
+        if line == -1:
+            return False
+
+        group = cellgroups[cells[0]]
+        alive = getalive(group)
+        positions = [i for i in range(len(groupcells[group]))
+                     if groupcells[group][i] in cells and grid[groupcells[group][i]] == "0"]
+        if not alive or not all(any(tup[i] == dig for i in positions) for tup in alive):
+            return False
+
+        changes = [(cell, validdigs[cell].replace(dig, "")) for cell in lines[line]
+                   if cell not in cells and grid[cell] == "0"]
+        return True if applyreplaychanges(changes) else "contradiction"
+
+    if rule == "n":
+        cells = [int(arg) for arg in args]
+        line = getsharedline(cells)
+        if line == -1:
+            return False
+
+        digs = set("".join(validdigs[cell] for cell in cells))
+        if len(digs) > len(cells):
+            return False
+
+        changes = [(cell, "".join(dig for dig in validdigs[cell] if dig not in digs))
+                   for cell in lines[line] if cell not in cells and grid[cell] == "0"]
+        return True if applyreplaychanges(changes) else "contradiction"
+
+    if rule == "p":
+        cells = [int(arg) for arg in args]
+        line = getsharedline(cells)
+        if line == -1:
+            return False
+
+        digs = set()
+        for dig in getlineremdigs(line):
+            possible = [cell for cell in lines[line] if grid[cell] == "0" and dig in validdigs[cell]]
+            if possible and set(possible) <= set(cells):
+                digs.add(dig)
+        if len(digs) != len(cells):
+            return False
+
+        changes = [(cell, "".join(dig for dig in validdigs[cell] if dig in digs)) for cell in cells]
+        return True if applyreplaychanges(changes) else "contradiction"
+
+    if rule == "s":
+        cell = int(args[0])
+        if grid[cell] != "0" or args[1] not in validdigs[cell]:
+            return False
+
+        savedgrid = grid.copy()
+        saveddigs = validdigs.copy()
+
+        grid[cell] = args[1]
+        updategridparams(cell)
+
+        found = getcontradiction() is not None
+        i = 2
+        while not found and i < len(args):
+            j = i + 1
+            while j < len(args) and not args[j].isalpha():
+                j += 1
+
+            result = applystep(f"{args[i]}({','.join(args[i + 1:j])})")
+            if result is False:
+                break
+            found = result == "contradiction" or getcontradiction() is not None
+            i = j
+
+        grid[:] = savedgrid
+        validdigs[:] = saveddigs
+
+        if not found:
+            return False
+
+        return True if applyreplaychanges([(cell, validdigs[cell].replace(args[1], ""))]) else "contradiction"
+
+    return False
+
+# Unnecessary steps can be left over, for example when a later step repeats the work of an earlier
+# one. Every step that doesn't place a digit is tried without, starting from the last one,
+# and is left out if the steps that are left still solve the grid when done from the start
+def trimsteps(steps: list, start: list):
+    global grid
+
+    solved = grid.copy()
+
+    def replay(trial):
+        grid[:] = start
+        resetgridparams()
+
+        for step in trial:
+            if applystep(step) is not True:
+                return False
+
+        return gridsolved()
+
+    keep = [True] * len(steps)
+
+    # If the steps can't be replayed, they are better left alone
+    if replay(steps):
+        for i in range(len(steps) - 1, -1, -1):
+            if steps[i][0] in "or":
+                continue
+
+            keep[i] = False
+            if not replay([steps[j] for j in range(len(steps)) if keep[j]]):
+                keep[i] = True
+
+    grid[:] = solved
+
+    return [steps[i] for i in range(len(steps)) if keep[i]]
+
 def emit(text: str, outputfile: str):
     if outputfile == "":
         print(text)
@@ -1036,13 +1343,11 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
     if any(len(tuples) == 0 for tuples in grouptuples):
         return fail()
 
-    # Steps that only narrowed down valid digits are kept here until a step that
-    # places a digit needs them, so unnecessary steps never end up in the output
-    # Each step is stored as (step string, eliminations (cell, digit) it relies on)
+    # Each step is stored as its step string, what each of its eliminations (cell, digit)
+    # relies on, and, if it placed a digit, what the placement relies on
     allsteps = []
-    pending = []
-    # Ids of the steps that are kept, the final steps are these in the order they were found
-    kept = []
+    stepprem = []
+    placements = []
     # The step that eliminated each (cell, digit), not set for the starting digits
     eliminatedby = {}
 
@@ -1052,11 +1357,13 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
         if not success:
             return fail()
 
-        beforedigs = validdigs.copy()
-        premises = premises | getplacementpremises(changes)
+        elimpremises = getelimpremises(changes, premises)
+        demands = getplacementdemands(dostep, changes, elimpremises)
 
         # Digits already ruled out by placed digits don't depend on any earlier step
-        premises = {(cell, dig) for (cell, dig) in premises if not isruledoutbygrid(cell, dig)}
+        elimpremises = {fact: {f for f in facts if not isruledoutbygrid(f[0], f[1])}
+                        for (fact, facts) in elimpremises.items()}
+        demands = {f for f in demands if not isruledoutbygrid(f[0], f[1])}
 
         # Earlier changes in the same step may have placed a digit and updated this cell,
         # so a change only narrows down what the cell has now
@@ -1074,37 +1381,26 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
                 validdigs[cell] = remaining
 
         stepid = len(allsteps)
-        allsteps.append((dostep, premises))
+        allsteps.append(dostep)
+        stepprem.append(elimpremises)
+        placements.append(demands if placed else None)
 
-        for cell in range(gridsize[2]):
-            for dig in beforedigs[cell]:
-                if dig not in validdigs[cell]:
-                    eliminatedby[(cell, dig)] = stepid
+        for fact in elimpremises:
+            eliminatedby[fact] = stepid
 
-        if not placed:
-            pending.append(stepid)
-            continue
+    # Steps that place a digit are always kept, and so is every step that eliminated
+    # something they rely on, or something those steps rely on
+    placingsteps = [stepid for stepid in range(len(allsteps)) if placements[stepid] is not None]
+    demands = set()
+    for stepid in placingsteps:
+        demands |= placements[stepid]
 
-        # This step placed a digit, so find the pending steps it depends on
-        needed = set()
-        todo = [eliminatedby.get(fact) for fact in premises]
-        while todo:
-            dep = todo.pop()
-            if dep is None or dep not in pending or dep in needed:
-                continue
-
-            needed.add(dep)
-            todo.extend(eliminatedby.get(fact) for fact in allsteps[dep][1])
-
-        for dep in needed:
-            pending.remove(dep)
-
-        kept.extend(needed)
-        kept.append(stepid)
+    (needed, _) = getdependencies(demands, eliminatedby, stepprem)
 
     # Keeping the original order means every step still works when it is replayed
     # after only the kept steps
-    steps = [allsteps[stepid][0] for stepid in sorted(kept)]
+    steps = [allsteps[stepid] for stepid in sorted(needed | set(placingsteps))]
+    steps = trimsteps(steps, start)
 
     if not verifysolution(grid):
         print("ERROR")

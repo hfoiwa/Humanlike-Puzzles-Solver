@@ -84,3 +84,21 @@ python3 -u kdokugenerator.py --size 6 --maxregion 4 --allow as --count 50 >> gen
 
 Generate Kdoku-Hard:
 python3 -u kdokugenerator.py --size 8 --maxregion 5 --allow as --count 50 >> generated.txt
+
+
+
+
+Queens-Easy:
+python3 -u queenssolver.py --allow obc --start --steps --filter 'xsize==6,ysize==6' ./tests/queensinput.txt > QUEENS_EASY.txt
+Queens-Medium:
+python3 -u queenssolver.py --allow obcn --start --steps --filter 'xsize==8,ysize==8' ./tests/queensinput.txt > QUEENS_MEDIUM.txt
+Queens-Hard:
+python3 -u queenssolver.py --allow obcns --start --steps --filter 'xsize==10,ysize==10' ./tests/queensinput.txt > QUEENS_HARD.txt
+
+
+Generate Queens-Easy:
+python3 -u queensgenerator.py --size 6 --count 50 >> generated.txt
+Generate Queens-Medium:
+python3 -u queensgenerator.py --size 8 --count 50 >> generated.txt
+Generate Queens-Hard:
+python3 -u queensgenerator.py --size 10 --count 50 >> generated.txt
