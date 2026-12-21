@@ -102,3 +102,15 @@ Generate Queens-Medium:
 python3 -u queensgenerator.py --size 8 --count 50 >> generated.txt
 Generate Queens-Hard:
 python3 -u queensgenerator.py --size 10 --count 50 >> generated.txt
+
+
+
+
+
+Nonogram-Easy:
+python3 -u nonogramsolver.py --allow efomgbl --filter 'steps<=25' --start --steps ./tests/nonograminput.txt > NONOGRAM_EASY.txt
+Nonogram-Medium:
+python3 -u nonogramsolver.py --allow efomgbl --filter 'steps>25,steps<=35' --start --steps ./tests/nonograminput.txt > NONOGRAM_MEDIUM.txt
+Nonogram-Hard:
+python3 -u nonogramsolver.py --allow efomgbls --filter 'nums>0' --start --steps ./tests/nonograminput.txt > NONOGRAM_HARD.txt
+python3 -u nonogramsolver.py --allow efomgbl --filter 'steps>35' --start --steps ./tests/nonograminput.txt >> NONOGRAM_HARD.txt
