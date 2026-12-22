@@ -669,7 +669,7 @@ def applysearch(rules: str):
     global grid
     global gridsize
 
-    subrules = "efomgbl" if rules == "*" else rules.replace("s", "")
+    subrules = "ofblemg" if rules == "*" else rules.replace("s", "")
 
     savedgrid = grid.copy()
     rows = gridsize[0]
@@ -708,56 +708,159 @@ def applyrules(rules: str = "*"):
     global grid
     global lines
 
-    for rule in "efomgbl":
-        if rules == "*" or rule in rules:
-            for line in range(len(lines)):
-                changes = applylinerule(rule, line)
-                if changes:
-                    return (True, f"{rule}({getlinename(line)})", changes)
+    # Prefer rules that place filled cells (o,f,b,l) before pure-empty ones (e,m,g).
+    # Within a rule, prefer lines with fewer unknowns.
+    # If a candidate only marks empties, keep looking for a fill-placing move
+    # before accepting any pure-empty one. This prevents an l() that only empties
+    # from being chosen when a fill-placing move exists elsewhere.
+    def line_score(line):
+        return sum(1 for c in lines[line] if grid[c] == 0)
 
-    # Assume a value and look for a contradiction, only when nothing else works
+    best_empty = None  # (score, ridx, rule, line, changes)
+
+    for ridx, rule in enumerate("ofblemg"):
+        if rules != "*" and rule not in rules:
+            continue
+        order = sorted(range(len(lines)), key=line_score)
+        for line in order:
+            changes = applylinerule(rule, line)
+            if not changes:
+                continue
+            if any(v == 1 for _, v in changes):
+                return (True, f"{rule}({getlinename(line)})", changes)
+            score = line_score(line)
+            if best_empty is None or score < best_empty[0] or (score == best_empty[0] and ridx < best_empty[1]):
+                best_empty = (score, ridx, rule, line, changes)
+
+    if best_empty is not None:
+        _, _, rule, line, changes = best_empty
+        return (True, f"{rule}({getlinename(line)})", changes)
+
     if rules == "*" or "s" in rules:
         return applysearch(rules)
 
     return (False, "", [])
 
+
 # Unnecessary steps can be left over, for example when a column later works out the same
-# cells that an earlier row step did. Every step is tried without, starting from the last
-# one, and is left out if the steps that are left still solve the grid when done from the start
+# cells that an earlier row step did, or when one step is a subset of what a later
+# stronger step would do. Every step is tried without, starting from the last one;
+# it is left out if the remaining steps, applied from the original start, still solve
+# the grid. After removing, pure-empty steps (that only mark cells empty) are pushed
+# as late as possible, so they appear just before the fill-placing steps that need them.
 def trimsteps(steps: list, start: list):
     global grid
 
     solved = grid.copy()
 
-    # The grid before each step, when all the steps before it are done
+    # Verify the original sequence solves when replayed
     grid[:] = start
-    before = []
     for step in steps:
-        before.append(grid.copy())
         applystep(step)
-
-    # If the steps can't be replayed, they are better left alone
     if not gridsolved():
         grid[:] = solved
         return steps
 
     keep = [True] * len(steps)
 
-    # Steps before the one tried are all still done, so the grid before it is already known
+    # Stronger removal: a step is redundant if the *other* kept steps, applied from
+    # the original start (in their relative order), still reach a solved grid.
+    # Testing from the global start (instead of the pre-step state) also drops
+    # steps whose effects are fully covered by later, stronger rules.
     for i in range(len(steps) - 1, -1, -1):
         keep[i] = False
 
-        grid[:] = before[i]
-        for j in range(i + 1, len(steps)):
+        grid[:] = start
+        for j in range(len(steps)):
             if keep[j]:
                 applystep(steps[j])
 
         if not gridsolved():
             keep[i] = True
 
-    grid[:] = solved
+    trimmed = [steps[i] for i in range(len(steps)) if keep[i]]
 
-    return [steps[i] for i in range(len(steps)) if keep[i]]
+    # --- Phase 1: prefer fill-placing steps whenever they can fire ---
+    def step_changes(step):
+        saved = grid.copy()
+        applystep(step)
+        changes = [(i, grid[i]) for i in range(len(grid)) if grid[i] != saved[i]]
+        grid[:] = saved
+        return changes
+
+    def is_pure_empty(step):
+        ch = step_changes(step)
+        return bool(ch) and all(v == 2 for _, v in ch)
+
+    grid[:] = start
+    remaining = list(trimmed)
+    reordered = []
+    while remaining:
+        candidates = []
+        for s in remaining:
+            ch = step_changes(s)
+            if ch:
+                pure_empty = all(v == 2 for _, v in ch)
+                candidates.append((s, pure_empty))
+        if not candidates:
+            reordered.extend(remaining)
+            break
+        preferred = [c for c in candidates if not c[1]]
+        chosen = (preferred if preferred else candidates)[0][0]
+        applystep(chosen)
+        reordered.append(chosen)
+        remaining.remove(chosen)
+
+    if not gridsolved():
+        grid[:] = solved
+        return trimmed
+
+    # --- Phase 2: slide pure-empty steps as far right as possible ---
+    # Classify each step as pure-empty using the changes it made while
+    # replaying the reordered sequence (grid is solved at this point).
+    def sequence_solves(seq):
+        grid[:] = start
+        for st in seq:
+            applystep(st)
+        return gridsolved()
+
+    pure_flags = []
+    grid[:] = start
+    for st in reordered:
+        saved = grid.copy()
+        applystep(st)
+        ch = [(i, grid[i]) for i in range(len(grid)) if grid[i] != saved[i]]
+        pure_flags.append(bool(ch) and all(v == 2 for _, v in ch))
+
+    i = 0
+    while i < len(reordered):
+        if not pure_flags[i]:
+            i += 1
+            continue
+        # Try to push this pure-empty as far right as possible
+        best = i
+        for j in range(i + 1, len(reordered) + 1):
+            trial = reordered[:i] + reordered[i+1:j] + [reordered[i]] + reordered[j:]
+            if sequence_solves(trial):
+                best = j - 1
+            else:
+                break
+        if best != i:
+            step = reordered.pop(i)
+            flag = pure_flags.pop(i)
+            reordered.insert(best, step)
+            pure_flags.insert(best, flag)
+            i = best + 1
+        else:
+            i += 1
+
+    # Final safety
+    if not sequence_solves(reordered):
+        grid[:] = solved
+        return trimmed
+
+    grid[:] = solved
+    return reordered
 
 def emit(text: str, outputfile: str):
     if outputfile == "":
