@@ -761,6 +761,186 @@ def applyrules(rules: str = "*"):
     return (False, "", [], set())
 
 
+
+# Replay a single step against the current grid (for trimming / reordering).
+def applystep(step: str):
+    global grid
+
+    if not step or len(step) < 3 or step[1] != "(" or step[-1] != ")":
+        return
+
+    rule = step[0]
+    args = step[2:-1].split(",") if step[2:-1] else []
+
+    if rule == "f":
+        if not args:
+            return
+        line = int(args[0])
+        (_, undecided) = getlinestate(line)
+        for cell in undecided:
+            if grid[cell] == "0":
+                grid[cell] = "3"
+    elif rule == "e":
+        if not args:
+            return
+        line = int(args[0])
+        (_, undecided) = getlinestate(line)
+        for cell in undecided:
+            if grid[cell] == "0":
+                placetent(cell)
+    elif rule == "o":
+        if len(args) < 2:
+            return
+        cell = int(args[1])
+        if grid[cell] == "0":
+            placetent(cell)
+    elif rule == "l":
+        if not args:
+            return
+        line = int(args[0])
+        (placed, undecided) = getlinestate(line)
+        needed = linecounts[line] - placed
+        if needed <= 0 or not undecided:
+            return
+        runs = []
+        run = []
+        for cell in linecells[line]:
+            if grid[cell] == "0":
+                run.append(cell)
+            elif run:
+                runs.append(run)
+                run = []
+        if run:
+            runs.append(run)
+        if sum((len(r) + 1) // 2 for r in runs) != needed:
+            return
+        for run in runs:
+            if len(run) % 2 == 1:
+                for i in range(len(run)):
+                    if i % 2 == 0:
+                        if grid[run[i]] == "0":
+                            placetent(run[i])
+                    else:
+                        if grid[run[i]] == "0":
+                            grid[run[i]] = "3"
+    elif rule == "d":
+        if len(args) < 2:
+            return
+        blocked = [int(a) for a in args[1:]]
+        for cell in blocked:
+            if grid[cell] == "0":
+                grid[cell] = "3"
+    elif rule == "m":
+        blocked = [int(a) for a in args]
+        for cell in blocked:
+            if grid[cell] == "0":
+                grid[cell] = "3"
+    elif rule == "s":
+        # Only apply the conclusion; internal chain has variable arity
+        if len(args) < 2:
+            return
+        cell = int(args[0])
+        if grid[cell] != "0":
+            return
+        assumed_tent = args[1] == "2"
+        if assumed_tent:
+            grid[cell] = "3"
+        else:
+            placetent(cell)
+
+
+def trimsteps(steps: list, start: list):
+    """Remove redundant steps and push pure rule-out steps as late as possible."""
+    global grid
+
+    solved = grid.copy()
+
+    def sequence_solves(seq):
+        grid[:] = start
+        resetgridparams()
+        for st in seq:
+            applystep(st)
+        return gridsolved() and verifysolution(grid)
+
+    if not sequence_solves(steps):
+        grid[:] = solved
+        return steps
+
+    keep = [True] * len(steps)
+    for i in range(len(steps) - 1, -1, -1):
+        keep[i] = False
+        trial = [steps[j] for j in range(len(steps)) if keep[j]]
+        if not sequence_solves(trial):
+            keep[i] = True
+    trimmed = [steps[i] for i in range(len(steps)) if keep[i]]
+
+    # Prefer tent-placing steps when both are applicable
+    grid[:] = start
+    resetgridparams()
+    remaining = list(trimmed)
+    reordered = []
+    while remaining:
+        candidates = []
+        for s in remaining:
+            before = grid.copy()
+            applystep(s)
+            changed = grid != before
+            places = sum(1 for c in grid if c == "2") > sum(1 for c in before if c == "2")
+            grid[:] = before
+            if changed:
+                candidates.append((s, not places))
+        if not candidates:
+            reordered.extend(remaining)
+            break
+        preferred = [c for c in candidates if not c[1]]
+        chosen = (preferred if preferred else candidates)[0][0]
+        applystep(chosen)
+        reordered.append(chosen)
+        remaining.remove(chosen)
+
+    if not (gridsolved() and verifysolution(grid)):
+        grid[:] = solved
+        return trimmed
+
+    # Slide pure rule-out steps as far right as possible
+    pure_flags = []
+    grid[:] = start
+    resetgridparams()
+    for st in reordered:
+        before_t = sum(1 for c in grid if c == "2")
+        applystep(st)
+        after_t = sum(1 for c in grid if c == "2")
+        pure_flags.append(after_t == before_t)
+
+    i = 0
+    while i < len(reordered):
+        if not pure_flags[i]:
+            i += 1
+            continue
+        best = i
+        for j in range(i + 1, len(reordered) + 1):
+            trial = reordered[:i] + reordered[i+1:j] + [reordered[i]] + reordered[j:]
+            if sequence_solves(trial):
+                best = j - 1
+            else:
+                break
+        if best != i:
+            step = reordered.pop(i)
+            flag = pure_flags.pop(i)
+            reordered.insert(best, step)
+            pure_flags.insert(best, flag)
+            i = best + 1
+        else:
+            i += 1
+
+    if not sequence_solves(reordered):
+        grid[:] = solved
+        return trimmed
+
+    grid[:] = solved
+    return reordered
+
+
 def solvegrid(output: bool = False, outputargs = ["", False, False, False, False, "*", ""]):
     global grid
     global gridsize
@@ -830,9 +1010,12 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
     # after only the kept steps
     steps = [allsteps[stepid][0] for stepid in sorted(kept)]
 
+    steps = trimsteps(steps, start)
+
     if not verifysolution(grid):
-        print("ERROR")
-        exit(1)
+        if outputargs[3]:
+            print("Failed to solve tents and trees:", ("\n" if outputargs[4] else " "), getgridstr(start, outputargs[4]), sep="")
+        return 1
 
     if not filtergrid(outputargs[6], steps, start, gridsize):
         return grid

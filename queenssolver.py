@@ -575,6 +575,176 @@ def applyrules(rules: str = "*"):
     return (False, "", [], set())
 
 
+
+# Replay a single step against the current grid (for trimming / reordering).
+# Re-derives the changes from the step string and the current board state.
+def applystep(step: str):
+    global grid
+
+    if not step or len(step) < 3 or step[1] != "(" or step[-1] != ")":
+        return
+
+    rule = step[0]
+    args = step[2:-1].split(",") if step[2:-1] else []
+
+    if rule == "o":
+        if len(args) < 2:
+            return
+        cell = int(args[1])
+        if grid[cell] == "0":
+            placequeen(cell)
+    elif rule == "b":
+        if len(args) < 2:
+            return
+        u, v = int(args[0]), int(args[1])
+        for (units, others, ruledout, _) in getsubsetmatches(1):
+            if list(units)[0] == u and list(others)[0] == v:
+                for cell in ruledout:
+                    if grid[cell] == "0":
+                        grid[cell] = "2"
+                break
+    elif rule == "n":
+        if len(args) < 2:
+            return
+        nums = [int(a) for a in args]
+        k = len(nums) // 2
+        if k == 0:
+            return
+        uset = set(nums[:k])
+        vset = set(nums[k:])
+        for (units, others, ruledout, _) in getsubsetmatches(k):
+            if set(units) == uset and set(others) == vset:
+                for cell in ruledout:
+                    if grid[cell] == "0":
+                        grid[cell] = "2"
+                break
+    elif rule == "c":
+        if len(args) < 2:
+            return
+        blocked = [int(a) for a in args[1:]]
+        for cell in blocked:
+            if grid[cell] == "0":
+                grid[cell] = "2"
+    elif rule == "s":
+        # s(cell, assumed, ...) — when replaying in order the prior steps have
+        # already established the board state, so only apply the conclusion.
+        # Replaying the internal chain is unreliable because n/c have variable arity
+        # and the encoding loses argument boundaries.
+        if len(args) < 2:
+            return
+        cell = int(args[0])
+        if grid[cell] != "0":
+            return
+        assumed_is_queen = args[1] == "1"
+        if assumed_is_queen:
+            # assumed queen led to contradiction -> no queen here
+            grid[cell] = "2"
+        else:
+            # assumed empty led to contradiction -> must place queen
+            placequeen(cell)
+
+
+def trimsteps(steps: list, start: list):
+    """Remove redundant steps and push pure rule-out steps as late as possible."""
+    global grid
+
+    solved = grid.copy()
+
+    def sequence_solves(seq):
+        grid[:] = start
+        for st in seq:
+            applystep(st)
+        return gridsolved() and verifysolution(grid)
+
+    # Verify original sequence
+    if not sequence_solves(steps):
+        grid[:] = solved
+        return steps
+
+    # Stronger removal: drop a step if the others still solve from the start
+    keep = [True] * len(steps)
+    for i in range(len(steps) - 1, -1, -1):
+        keep[i] = False
+        trial = [steps[j] for j in range(len(steps)) if keep[j]]
+        if not sequence_solves(trial):
+            keep[i] = True
+    trimmed = [steps[i] for i in range(len(steps)) if keep[i]]
+
+    # Classify pure rule-out vs queen-placing by replaying
+    def step_places_queen(step):
+        saved = grid.copy()
+        before_queens = sum(1 for c in grid if c == "1")
+        applystep(step)
+        after_queens = sum(1 for c in grid if c == "1")
+        grid[:] = saved
+        return after_queens > before_queens
+
+    # Phase 1: prefer queen-placing steps when both are applicable
+    grid[:] = start
+    remaining = list(trimmed)
+    reordered = []
+    while remaining:
+        candidates = []
+        for s in remaining:
+            saved = grid.copy()
+            before = grid.copy()
+            applystep(s)
+            changed = grid != before
+            places = sum(1 for c in grid if c == "1") > sum(1 for c in before if c == "1")
+            grid[:] = saved
+            if changed:
+                candidates.append((s, not places))  # True = pure rule-out
+        if not candidates:
+            reordered.extend(remaining)
+            break
+        preferred = [c for c in candidates if not c[1]]
+        chosen = (preferred if preferred else candidates)[0][0]
+        applystep(chosen)
+        reordered.append(chosen)
+        remaining.remove(chosen)
+
+    if not (gridsolved() and verifysolution(grid)):
+        grid[:] = solved
+        return trimmed
+
+    # Phase 2: slide pure rule-out steps as far right as possible
+    pure_flags = []
+    grid[:] = start
+    for st in reordered:
+        before_q = sum(1 for c in grid if c == "1")
+        applystep(st)
+        after_q = sum(1 for c in grid if c == "1")
+        pure_flags.append(after_q == before_q)
+
+    i = 0
+    while i < len(reordered):
+        if not pure_flags[i]:
+            i += 1
+            continue
+        best = i
+        for j in range(i + 1, len(reordered) + 1):
+            trial = reordered[:i] + reordered[i+1:j] + [reordered[i]] + reordered[j:]
+            if sequence_solves(trial):
+                best = j - 1
+            else:
+                break
+        if best != i:
+            step = reordered.pop(i)
+            flag = pure_flags.pop(i)
+            reordered.insert(best, step)
+            pure_flags.insert(best, flag)
+            i = best + 1
+        else:
+            i += 1
+
+    if not sequence_solves(reordered):
+        grid[:] = solved
+        return trimmed
+
+    grid[:] = solved
+    return reordered
+
+
 def solvegrid(output: bool = False, outputargs = ["", False, False, False, False, "*", ""]):
     global grid
     global gridsize
@@ -643,9 +813,12 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
     # after only the kept steps
     steps = [allsteps[stepid][0] for stepid in sorted(kept)]
 
+    steps = trimsteps(steps, start)
+
     if not verifysolution(grid):
-        print("ERROR")
-        exit(1)
+        if outputargs[3]:
+            print("Failed to solve queens:", ("\n" if outputargs[4] else " "), getpuzzlestr(outputargs[4]), sep="")
+        return 1
 
     if not filtergrid(outputargs[6], steps, start, gridsize):
         return grid
