@@ -709,38 +709,24 @@ def applyrules(rules: str = "*"):
     global lines
 
     # Prefer rules that place filled cells (o,f,b,l) before pure-empty ones (e,m,g).
-    # Within a rule, prefer lines with fewer unknowns.
-    # If a candidate only marks empties, keep looking for a fill-placing move
-    # before accepting any pure-empty one. This prevents an l() that only empties
-    # from being chosen when a fill-placing move exists elsewhere.
+    # Within a rule, prefer lines that already have more known cells (fewer unknowns)
+    # so nearly-finished lines are completed first and unlock crossing lines.
     def line_score(line):
         return sum(1 for c in lines[line] if grid[c] == 0)
 
-    best_empty = None  # (score, ridx, rule, line, changes)
+    for rule in "ofblemg":
+        if rules == "*" or rule in rules:
+            order = sorted(range(len(lines)), key=line_score)
+            for line in order:
+                changes = applylinerule(rule, line)
+                if changes:
+                    return (True, f"{rule}({getlinename(line)})", changes)
 
-    for ridx, rule in enumerate("ofblemg"):
-        if rules != "*" and rule not in rules:
-            continue
-        order = sorted(range(len(lines)), key=line_score)
-        for line in order:
-            changes = applylinerule(rule, line)
-            if not changes:
-                continue
-            if any(v == 1 for _, v in changes):
-                return (True, f"{rule}({getlinename(line)})", changes)
-            score = line_score(line)
-            if best_empty is None or score < best_empty[0] or (score == best_empty[0] and ridx < best_empty[1]):
-                best_empty = (score, ridx, rule, line, changes)
-
-    if best_empty is not None:
-        _, _, rule, line, changes = best_empty
-        return (True, f"{rule}({getlinename(line)})", changes)
-
+    # Assume a value and look for a contradiction, only when nothing else works
     if rules == "*" or "s" in rules:
         return applysearch(rules)
 
     return (False, "", [])
-
 
 # Unnecessary steps can be left over, for example when a column later works out the same
 # cells that an earlier row step did, or when one step is a subset of what a later
@@ -898,8 +884,9 @@ def solvegrid(output: bool = False, outputargs = ["", False, False, False, False
         steps.append(dostep)
 
     if not verifysolution(grid):
-        print("ERROR")
-        exit(1)
+        # Deduced a complete grid that does not match the clues (bug or
+        # incomplete rule set). Treat as unsolved.
+        return fail()
 
     steps = trimsteps(steps, start)
 
